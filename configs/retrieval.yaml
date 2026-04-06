@@ -1,0 +1,35 @@
+# Retrieval pipeline configuration
+# Last updated: Experiment 3 (RAG over knowledge base)
+
+retrieval:
+  method: "dense"           # dense-only embedding search
+  embedding_model: "text-embedding-3-small"
+  embedding_dim: 1536
+  top_k: 5
+  similarity_threshold: 0.72
+
+  chunking:
+    strategy: "fixed"
+    chunk_size: 512         # tokens per chunk
+    overlap: 0              # no overlap (Exp 5 tested 256/64, inconclusive)
+
+  index:
+    type: "faiss"
+    index_path: "data/indices/help_center.faiss"
+    metadata_path: "data/indices/help_center_meta.json"
+
+  # NOTE: No hybrid search yet. Dense-only retrieval.
+  # Experiment 7 will test BM25 + dense + cross-encoder re-ranking.
+  hybrid:
+    enabled: false
+    bm25_weight: 0.3
+    dense_weight: 0.7
+    reranker: null
+
+query_processing:
+  expansion:
+    enabled: false          # Experiment 9 will test query expansion
+    max_variants: 3
+  preprocessing:
+    lowercase: true
+    strip_pii: true

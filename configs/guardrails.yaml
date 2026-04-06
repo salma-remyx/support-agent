@@ -1,0 +1,38 @@
+# Guardrails and safety configuration
+# These rules govern agent behavior boundaries.
+
+guardrails:
+  # Hard rules: always enforced, no override
+  hard_rules:
+    - id: "no_pii_disclosure"
+      description: "Never share one customer's data with another customer"
+      action: "block"
+
+    - id: "no_false_timelines"
+      description: "Never promise specific resolution timelines"
+      action: "block"
+
+    - id: "escalation_triggers"
+      description: "Escalate to human on legal threats, safety concerns, or repeated failures"
+      action: "escalate"
+      triggers:
+        - "legal"
+        - "lawyer"
+        - "sue"
+        - "safety"
+        - "dangerous"
+
+  # Soft rules: logged but not blocked
+  soft_rules:
+    - id: "tone_professional"
+      description: "Maintain professional tone even with frustrated customers"
+
+    - id: "no_competitor_comparison"
+      description: "Avoid comparing our product to competitors"
+
+  # Constitutional AI self-critique (NOT YET IMPLEMENTED)
+  # Experiment 6 will test adding a self-critique step here.
+  self_critique:
+    enabled: false
+    model: null
+    principles: []
