@@ -10,6 +10,8 @@ History:
   - Experiment 6: TODO - Add self-critique guardrail step before send
   - Experiment 10: Added conversation memory compression
   - Experiment 14: Added sentiment-based tone calibration
+  - Experiment (Remyx): Replaced simple retrieval with deliberative search
+    for better question understanding and retrieval verification
 """
 from __future__ import annotations
 
@@ -26,10 +28,10 @@ from src.agent.intake import (
     Sentiment,
     classify_ticket,
     detect_sentiment,
+    analyze_question,
 )
 from src.agent.context_builder import build_context
-from src.retrieval.dense import retrieve_context
-from src.retrieval.query_processor import preprocess_query
+from src.retrieval.deliberative_searcher import deliberative_search
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +99,8 @@ def generate_response(ticket: Ticket) -> AgentResponse:
     Steps:
       1. Classify ticket category (Experiment 4)
       2. Detect sentiment (Experiment 14)
-      3. Preprocess query and retrieve context (Experiment 3)
+      3. Deliberative search: analyze question, retrieve with verification
+         (Remyx Experiment — replaces simple retrieve_context)
       4. Build context window (includes history compression, Experiment 10)
       5. Generate response with tone calibration
       6. Check guardrails
@@ -114,9 +117,18 @@ def generate_response(ticket: Ticket) -> AgentResponse:
     # Step 2: Detect sentiment
     ticket.sentiment = detect_sentiment(ticket)
 
-    # Step 3: Retrieve relevant knowledge base context
-    cleaned_query = preprocess_query(ticket.message)
-    chunks = retrieve_context(cleaned_query, top_k=5)
+    # Step 3: Deliberative search — assess certainty, retrieve, verify
+    search_result = deliberative_search(ticket.message, top_k=5)
+    chunks = search_result.chunks
+    logger.info(
+        "Deliberative search: %d chunks, %d reflection steps, verified=%s, "
+        "certainty=%.2f, intent=%s",
+        len(chunks),
+        search_result.reflection_steps,
+        search_result.verified,
+        search_result.query_analysis.certainty_score,
+        search_result.query_analysis.intent,
+    )
 
     # Step 4: Build context
     context = build_context(
