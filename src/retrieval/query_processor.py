@@ -6,6 +6,8 @@ Handles PII stripping, normalization, and (future) query expansion.
 History:
   - Experiment 3: Basic preprocessing for RAG pipeline
   - Experiment 9: TODO - Add LLM-based query expansion for vague queries
+  - Experiment TabRAG (80c711ea): Added table-query detection so the retriever
+    can prefer table chunks when the query targets structured/tabular data.
 """
 from __future__ import annotations
 
@@ -51,6 +53,33 @@ def preprocess_query(query: str) -> str:
         logger.debug("Query preprocessed: PII redacted")
 
     return cleaned
+
+
+def is_table_query(query: str) -> bool:
+    """Return True if the query is likely targeting tabular/structured data.
+
+    TabRAG (Experiment 80c711ea): Detects signals that a customer is asking
+    about comparison tables, pricing tiers, feature matrices, or any
+    structured information that is typically presented in tabular form.
+    This hint is passed to the retriever so it can boost table chunks.
+
+    Args:
+        query: The (already preprocessed) customer query.
+
+    Returns:
+        True when the query contains table-oriented vocabulary.
+    """
+    _TABLE_SIGNALS = [
+        "compare", "comparison", "vs", "versus", "difference between",
+        "plan", "tier", "pricing", "price", "cost per",
+        "features", "which plan", "what plan", "how many",
+        "limit", "limits", "quota", "max ", "maximum",
+        "table", "list of", "all options", "available options",
+        "specification", "spec ", "bandwidth", "threshold",
+        "eligible", "eligibility", "included in",
+    ]
+    q_lower = query.lower()
+    return any(signal in q_lower for signal in _TABLE_SIGNALS)
 
 
 def expand_query(query: str) -> list[str]:

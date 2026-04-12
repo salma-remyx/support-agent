@@ -6,14 +6,19 @@ the FAISS index used by dense.py for retrieval.
 
 Usage:
     python -m scripts.index_knowledge_base --source data/help_center/
+
+History:
+  - Experiment TabRAG (80c711ea): Table-aware chunking; markdown tables are
+    replaced by structured language representations (SLRs) before embedding,
+    and each table also receives a dedicated chunk for targeted retrieval.
 """
 from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, Optional
 
 import yaml
 
@@ -43,6 +48,9 @@ class Chunk:
     text: str
     source_url: str
     updated_at: str
+    # TabRAG fields (Experiment 80c711ea)
+    is_table_chunk: bool = False
+    table_representation: Optional[str] = None
 
 
 class KnowledgeBaseIndexer:
@@ -56,12 +64,23 @@ class KnowledgeBaseIndexer:
         self.embedding_model = cfg["embedding_model"]
 
     def chunk_article(self, article: Article) -> Iterator[Chunk]:
-        """Split an article body into fixed-size token chunks."""
+        """Split an article body into fixed-size token chunks.
+
+        TabRAG enhancement (Experiment 80c711ea):
+        - The article body is first pre-processed to replace raw markdown
+          tables with their structured language representations (SLRs).
+        - Each detected table also yields an additional dedicated table chunk
+          so the retriever can surface precise tabular information.
+        """
         import tiktoken
+        from src.agent.intake import parse_document_with_tables, table_to_structured_representation
 
         enc = tiktoken.encoding_for_model("gpt-4")
-        tokens = enc.encode(article.body)
 
+        # Replace inline tables with SLRs before chunking
+        enhanced_body, tables = parse_document_with_tables(article.body)
+
+        tokens = enc.encode(enhanced_body)
         step = max(self.chunk_size - self.overlap, 1)
         chunk_idx = 0
 
@@ -76,6 +95,26 @@ class KnowledgeBaseIndexer:
                 text=text,
                 source_url=article.source_url,
                 updated_at=article.updated_at,
+            )
+            chunk_idx += 1
+
+        # Yield one dedicated table chunk per detected table (TabRAG)
+        for tbl_idx, table in enumerate(tables):
+            slr = table_to_structured_representation(table)
+            if not slr:
+                continue
+            # Prefix with article title so the chunk is self-contained
+            table_text = f"{article.title} — {slr}"
+            yield Chunk(
+                chunk_id=f"{article.article_id}_table_{tbl_idx}",
+                article_id=article.article_id,
+                article_title=article.title,
+                category=article.category,
+                text=table_text,
+                source_url=article.source_url,
+                updated_at=article.updated_at,
+                is_table_chunk=True,
+                table_representation=slr,
             )
             chunk_idx += 1
 
@@ -126,6 +165,9 @@ class KnowledgeBaseIndexer:
                 "text": c.text,
                 "source_url": c.source_url,
                 "updated_at": c.updated_at,
+                # TabRAG fields
+                "is_table_chunk": c.is_table_chunk,
+                "table_representation": c.table_representation,
             }
             for c in all_chunks
         ]
