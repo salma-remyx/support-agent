@@ -1,5 +1,6 @@
 # Evaluation pipeline configuration
 # Built in Experiment 1 (baseline eval framework)
+# Extended in Experiment TESTING (training-induced bias analysis)
 
 eval:
   suite: "baseline-200"
@@ -25,9 +26,48 @@ eval:
     - name: "policy_compliance"
       description: "Whether the response follows escalation and safety rules"
 
+    # Experiment TESTING: source-preference metric
+    # Measures retrieval bias toward LLM-generated content (arXiv:2602.10833v1).
+    # A value near 0.5 on a balanced corpus indicates a neutral retriever;
+    # values significantly above 0.5 indicate training-induced LLM-content bias.
+    - name: "llm_content_ratio"
+      description: >
+        Proportion of top-k retrieved chunks sourced from LLM-generated content.
+        Requires --bias-experiment flag and a mixed-corpus index.
+      experiment: "TESTING"
+
   # LLM-as-judge (NOT YET IMPLEMENTED)
   # Experiment 11 will add shadow judge scoring here.
   judge:
     enabled: false
     model: null
     rubric_path: null
+
+# ── Experiment TESTING: Bias experiment runs ───────────────────────────────
+# Compare retrieval source-preference across fine-tuning strategies.
+# Run each configuration via:
+#   python -m scripts.run_eval --suite <dataset> \
+#     --bias-experiment --mixed-corpus \
+#     --retriever-strategy <strategy> \
+#     --output results/bias/<strategy>/
+#
+# Expected finding (per paper): MS MARCO and LLM-generated training corpora
+# induce significantly higher llm_content_ratio on balanced mixed corpora.
+bias_experiments:
+  - name: "baseline_no_finetuning"
+    retriever_strategy: "none"
+    description: "Pre-trained embeddings only — expected neutral ratio ~0.5"
+
+  - name: "supervised_finetuning"
+    retriever_strategy: "supervised"
+    description: "Supervised fine-tuning on labeled query-document pairs"
+
+  - name: "in_domain_finetuning"
+    retriever_strategy: "in_domain"
+    description: "In-domain fine-tuning on support-specific corpora"
+
+  - name: "ms_marco_finetuning"
+    retriever_strategy: "ms_marco"
+    description: >
+      MS MARCO fine-tuning — paper identifies this as primary driver of
+      LLM-content bias; expect llm_content_ratio significantly above 0.5
