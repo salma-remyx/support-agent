@@ -25,9 +25,20 @@ eval:
     - name: "policy_compliance"
       description: "Whether the response follows escalation and safety rules"
 
+    # PrismRAG metric (Experiment 15): measures how well the agent avoids
+    # being misled by low-relevance (distractor) retrieved chunks.
+    - name: "distractor_resilience"
+      description: "Whether the agent ignores misleading or low-relevance retrieved context"
+      experiment: "PrismRAG (Experiment 15)"
+
   # LLM-as-judge (NOT YET IMPLEMENTED)
   # Experiment 11 will add shadow judge scoring here.
   judge:
     enabled: false
     model: null
     rubric_path: null
+
+  # PrismRAG distractor filtering settings (Experiment 15)
+  prismrag:
+    distractor_score_threshold: 0.5
+    reasoning_instructions_enabled: true
