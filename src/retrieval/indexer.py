@@ -4,6 +4,9 @@ Knowledge base indexer.
 Reads help center articles, chunks them, embeds them, and builds
 the FAISS index used by dense.py for retrieval.
 
+Also builds the MiniRAG heterogeneous graph index used by graph_retrieval.py
+for topology-enhanced retrieval (arXiv 2501.06713).
+
 Usage:
     python -m scripts.index_knowledge_base --source data/help_center/
 """
@@ -138,3 +141,48 @@ class KnowledgeBaseIndexer:
             index.ntotal,
             output_dir,
         )
+
+
+class GraphKnowledgeBaseIndexer(KnowledgeBaseIndexer):
+    """Extends KnowledgeBaseIndexer to also build a MiniRAG heterogeneous graph.
+
+    In addition to the FAISS vector index, this indexer constructs a bipartite
+    graph of text chunks and named entities (MiniRAG arXiv 2501.06713).
+    The graph is used by GraphRetriever for topology-enhanced retrieval.
+    """
+
+    def build_index(self, articles: list[Article], output_dir: str = "data/indices"):
+        """Build both FAISS index and heterogeneous graph index.
+
+        Calls the parent build_index() for FAISS, then builds the graph
+        from the same chunks and saves it to disk.
+        """
+        from src.retrieval.graph_retrieval import build_graph_from_chunks
+
+        # Build FAISS index (parent class)
+        super().build_index(articles, output_dir)
+
+        # Re-chunk articles to build graph (same chunks as used in FAISS index)
+        all_chunks = []
+        for article in articles:
+            for chunk in self.chunk_article(article):
+                all_chunks.append(
+                    {
+                        "chunk_id": chunk.chunk_id,
+                        "text": chunk.text,
+                        "article_id": chunk.article_id,
+                        "article_title": chunk.article_title,
+                        "category": chunk.category,
+                        "source_url": chunk.source_url,
+                        "updated_at": chunk.updated_at,
+                    }
+                )
+
+        # Build heterogeneous graph
+        graph = build_graph_from_chunks(all_chunks)
+
+        # Save graph
+        graph_path = str(Path(output_dir) / "help_center_graph.json")
+        graph.save(graph_path)
+
+        logger.info("Graph index built and saved to %s", graph_path)

@@ -4,18 +4,23 @@ Context builder for the response generation LLM.
 Assembles the context window from retrieved knowledge base chunks,
 conversation history, and (future) dynamic few-shot examples.
 
+Supports both dense-retrieved chunks (RetrievedChunk) and MiniRAG
+graph-retrieved chunks (GraphRetrievedChunk) for topology-enhanced context.
+
 History:
   - Experiment 3: Built initial context assembly for RAG
   - Experiment 10: Added conversation memory with summary compression
+  - MiniRAG: Added support for graph-retrieved chunks with entity annotations
   - Experiment 12: TODO - Add retrieval-augmented dynamic few-shot examples
 """
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from typing import Optional, Union
 
 from src.agent.intake import Ticket, TicketCategory
 from src.retrieval.dense import RetrievedChunk
+from src.retrieval.graph_retrieval import GraphRetrievedChunk
 
 logger = logging.getLogger(__name__)
 
@@ -27,33 +32,54 @@ MAX_EXAMPLES_TOKENS = 800
 
 def build_context(
     ticket: Ticket,
-    retrieved_chunks: list[RetrievedChunk],
+    retrieved_chunks: list[Union[RetrievedChunk, GraphRetrievedChunk]],
     conversation_history: Optional[list[dict]] = None,
+    graph_chunks: Optional[list[GraphRetrievedChunk]] = None,
 ) -> str:
     """Build the full context string for the response generation LLM.
 
     Sections:
-      1. Retrieved knowledge base articles (from dense retrieval)
+      1. Retrieved knowledge base articles (dense or graph-based)
       2. Conversation history (compressed if long)
       3. Static few-shot examples by category
 
+    Supports MiniRAG graph-retrieved chunks: if graph_chunks is provided,
+    they are merged with retrieved_chunks and deduplicated by chunk_id,
+    preferring graph chunks (which carry entity-coverage scores).
+
     Args:
         ticket: The current ticket being processed.
-        retrieved_chunks: Chunks from the knowledge base retriever.
+        retrieved_chunks: Chunks from dense retrieval.
         conversation_history: Prior turns in this conversation.
+        graph_chunks: Optional chunks from MiniRAG graph retrieval.
 
     Returns:
         Formatted context string to include in the LLM prompt.
     """
+    # Merge dense and graph chunks, deduplicating by chunk_id
+    # Graph chunks take precedence when there's a collision (richer metadata)
+    merged: dict[str, Union[RetrievedChunk, GraphRetrievedChunk]] = {}
+    for chunk in retrieved_chunks:
+        merged[chunk.chunk_id] = chunk
+    if graph_chunks:
+        for chunk in graph_chunks:
+            merged[chunk.chunk_id] = chunk  # graph chunk overwrites dense
+
+    all_chunks = sorted(merged.values(), key=lambda c: c.score, reverse=True)
+
     sections = []
 
     # ── Knowledge base context ────────────────────────────────────────
-    if retrieved_chunks:
+    if all_chunks:
         kb_lines = ["## Relevant Knowledge Base Articles\n"]
-        for i, chunk in enumerate(retrieved_chunks, 1):
+        for i, chunk in enumerate(all_chunks, 1):
+            retrieval_tag = ""
+            if isinstance(chunk, GraphRetrievedChunk) and chunk.matched_entities:
+                entity_list = ", ".join(chunk.matched_entities[:5])
+                retrieval_tag = f", entities: {entity_list}"
             kb_lines.append(
                 f"### [{i}] {chunk.article_title} "
-                f"(category: {chunk.category}, relevance: {chunk.score:.2f})\n"
+                f"(category: {chunk.category}, relevance: {chunk.score:.2f}{retrieval_tag})\n"
                 f"{chunk.text}\n"
             )
         sections.append("\n".join(kb_lines))

@@ -2,15 +2,21 @@
 Query preprocessing before retrieval.
 
 Handles PII stripping, normalization, and (future) query expansion.
+Also provides graph-based retrieval via MiniRAG topology-enhanced search.
 
 History:
   - Experiment 3: Basic preprocessing for RAG pipeline
   - Experiment 9: TODO - Add LLM-based query expansion for vague queries
+  - MiniRAG: Added graph_retrieve() for topology-enhanced retrieval
 """
 from __future__ import annotations
 
 import re
 import logging
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from src.retrieval.graph_retrieval import GraphRetrievedChunk
 
 logger = logging.getLogger(__name__)
 
@@ -65,3 +71,36 @@ def expand_query(query: str) -> list[str]:
     """
     # TODO: Implement query expansion (Experiment 9)
     return [query]
+
+
+def graph_retrieve(
+    query: str,
+    top_k: int = 5,
+    graph_path: str = "data/indices/help_center_graph.json",
+) -> "list[GraphRetrievedChunk]":
+    """Retrieve relevant chunks using MiniRAG topology-enhanced graph search.
+
+    Preprocesses the query, extracts named entities, traverses the heterogeneous
+    graph to find connected chunks, and scores by entity coverage.
+
+    Args:
+        query: Raw customer message text.
+        top_k: Number of results to return.
+        graph_path: Path to the saved graph JSON index.
+
+    Returns:
+        List of GraphRetrievedChunk sorted by score (descending).
+        Returns empty list if graph index is unavailable.
+    """
+    from src.retrieval.graph_retrieval import get_graph_retriever
+
+    cleaned = preprocess_query(query)
+    try:
+        retriever = get_graph_retriever(graph_path=graph_path)
+        return retriever.retrieve(cleaned, top_k=top_k)
+    except FileNotFoundError:
+        logger.warning("Graph index not found at %s; skipping graph retrieval", graph_path)
+        return []
+    except Exception as exc:
+        logger.error("Graph retrieval failed: %s", exc)
+        return []
