@@ -18,6 +18,14 @@ retrieval:
     index_path: "data/indices/help_center.faiss"
     metadata_path: "data/indices/help_center_meta.json"
 
+  # Experiment 6: MiniRAG heterogeneous graph index
+  # Built alongside the FAISS index by KnowledgeBaseIndexer.build_index()
+  graph:
+    enabled: true
+    graph_path: "data/indices/help_center_graph.json"
+    # topology_weight: fraction of seed score propagated to graph neighbours
+    topology_weight: 0.5
+
   # NOTE: No hybrid search yet. Dense-only retrieval.
   # Experiment 7 will test BM25 + dense + cross-encoder re-ranking.
   hybrid:
