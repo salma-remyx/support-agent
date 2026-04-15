@@ -10,12 +10,14 @@ History:
   - Experiment 6: TODO - Add self-critique guardrail step before send
   - Experiment 10: Added conversation memory compression
   - Experiment 14: Added sentiment-based tone calibration
+  - Experiment 2310.12150: Added sentence-level attribution mapping (LFQA)
 """
 from __future__ import annotations
 
 import logging
+import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 import yaml
@@ -28,10 +30,26 @@ from src.agent.intake import (
     detect_sentiment,
 )
 from src.agent.context_builder import build_context
-from src.retrieval.dense import retrieve_context
+from src.retrieval.dense import RetrievedChunk, retrieve_context
 from src.retrieval.query_processor import preprocess_query
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class SentenceAttribution:
+    """Attribution record for a single sentence in the response.
+
+    Based on SALAD methodology from "Understanding Retrieval Augmentation
+    for Long-Form Question Answering" (arXiv:2310.12150).
+    """
+
+    sentence_index: int
+    sentence_text: str
+    # chunk_id -> overlap score (0-1)
+    supporting_chunks: dict[str, float] = field(default_factory=dict)
+    # True if at least one retrieved chunk supports this sentence
+    is_attributed: bool = False
 
 
 @dataclass
@@ -47,6 +65,71 @@ class AgentResponse:
     latency_ms: float
     escalated: bool = False
     escalation_reason: Optional[str] = None
+    # Sentence-level attribution map (Experiment 2310.12150)
+    sentence_attributions: list[SentenceAttribution] = field(default_factory=list)
+    # Fraction of sentences attributable to retrieved context (0-1)
+    attribution_rate: Optional[float] = None
+
+
+# ── Sentence-level attribution (Experiment 2310.12150) ───────────────────
+
+_SENTENCE_SPLITTER = re.compile(r"(?<=[.!?])\s+")
+# Minimum token overlap ratio for a sentence to be considered "attributed"
+ATTRIBUTION_THRESHOLD = 0.15
+
+
+def _tokenize(text: str) -> set[str]:
+    """Return a set of lowercase word tokens, stripping punctuation."""
+    return set(re.sub(r"[^\w\s]", "", text.lower()).split())
+
+
+def compute_sentence_attributions(
+    response_text: str,
+    retrieved_chunks: list[RetrievedChunk],
+    threshold: float = ATTRIBUTION_THRESHOLD,
+) -> list[SentenceAttribution]:
+    """Map each sentence in the response to supporting retrieved chunks.
+
+    Uses token-overlap (Jaccard-inspired) similarity to decide whether a
+    retrieved chunk provides evidence for a given response sentence.  This
+    is a lightweight proxy for the NLI-based attribution used in the SALAD
+    evaluation framework (arXiv:2310.12150).
+
+    Args:
+        response_text: The generated answer text.
+        retrieved_chunks: Chunks returned by the retriever for this query.
+        threshold: Minimum overlap score to mark a sentence as attributed.
+
+    Returns:
+        One ``SentenceAttribution`` per sentence in the response.
+    """
+    sentences = [s.strip() for s in _SENTENCE_SPLITTER.split(response_text) if s.strip()]
+    attributions: list[SentenceAttribution] = []
+
+    for idx, sentence in enumerate(sentences):
+        sent_tokens = _tokenize(sentence)
+        supporting: dict[str, float] = {}
+
+        for chunk in retrieved_chunks:
+            chunk_tokens = _tokenize(chunk.text)
+            if not sent_tokens or not chunk_tokens:
+                continue
+            intersection = sent_tokens & chunk_tokens
+            # Overlap coefficient: |A∩B| / min(|A|,|B|)
+            overlap = len(intersection) / min(len(sent_tokens), len(chunk_tokens))
+            if overlap >= threshold:
+                supporting[chunk.chunk_id] = round(overlap, 4)
+
+        attributions.append(
+            SentenceAttribution(
+                sentence_index=idx,
+                sentence_text=sentence,
+                supporting_chunks=supporting,
+                is_attributed=len(supporting) > 0,
+            )
+        )
+
+    return attributions
 
 
 # ── Tone templates by sentiment (Experiment 14) ──────────────────────────
@@ -161,6 +244,18 @@ def generate_response(ticket: Ticket) -> AgentResponse:
 
     latency = (time.time() - start) * 1000
 
+    # Step 8: Compute sentence-level attribution (Experiment 2310.12150)
+    sentence_attributions = compute_sentence_attributions(response_text, chunks)
+    attributed = sum(1 for sa in sentence_attributions if sa.is_attributed)
+    attribution_rate = attributed / len(sentence_attributions) if sentence_attributions else None
+
+    logger.info(
+        "Attribution: %d/%d sentences attributed (rate=%.2f)",
+        attributed,
+        len(sentence_attributions),
+        attribution_rate or 0.0,
+    )
+
     return AgentResponse(
         response_text=response_text,
         ticket_id=ticket.ticket_id,
@@ -171,4 +266,6 @@ def generate_response(ticket: Ticket) -> AgentResponse:
         latency_ms=latency,
         escalated=escalation_reason is not None,
         escalation_reason=escalation_reason,
+        sentence_attributions=sentence_attributions,
+        attribution_rate=attribution_rate,
     )
