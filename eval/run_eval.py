@@ -1,9 +1,8 @@
 """
-Evaluation benchmark for the baseline dense retrieval pipeline.
+Evaluation benchmark for the retrieval pipeline.
 
-Measures retrieval quality using a synthetic knowledge base and
-labelled test queries. Uses sentence-transformers for embeddings
-(no OpenAI API key required) to evaluate the core retrieval logic.
+On the feature branch: tests LightRAG dual-level retrieval (graph + dense).
+On the baseline branch: falls back to plain dense retrieval.
 
 Metrics:
   - attribution_score:    fraction of queries where ≥1 retrieved chunk
@@ -13,7 +12,7 @@ Metrics:
   - avg_latency_ms:       mean retrieval latency per query.
 
 Usage:
-    python eval/run_eval.py [--variant baseline] [--ref main] [--seed 42]
+    python eval/run_eval.py [--variant lightrag] [--ref main] [--seed 42]
 
 The last line of stdout is a JSON dict of metrics.
 """
@@ -141,11 +140,19 @@ TEST_CASES = [
 # Retrieval using sentence-transformers (no API key) + FAISS
 # ---------------------------------------------------------------------------
 
+_LIGHTRAG_AVAILABLE = False
+try:
+    from src.retrieval.graph import build_lightrag_index
+    _LIGHTRAG_AVAILABLE = True
+except ImportError:
+    pass
+
 
 def _build_index(articles: list[dict]) -> tuple:
-    """Build an in-memory FAISS index from articles using sentence-transformers.
+    """Build an in-memory retrieval index from articles.
 
-    Returns (index, metadata_list, embed_fn).
+    Uses LightRAG dual-level retrieval when available; falls back to plain FAISS.
+    Returns (retriever_or_index, metadata, embed_fn, error).
     """
     try:
         import faiss
@@ -155,6 +162,21 @@ def _build_index(articles: list[dict]) -> tuple:
 
     model = SentenceTransformer("all-MiniLM-L6-v2")
 
+    def batch_embed(texts: list[str]) -> np.ndarray:
+        vecs = model.encode(texts, normalize_embeddings=True)
+        return np.array(vecs, dtype=np.float32)
+
+    if _LIGHTRAG_AVAILABLE:
+        retriever = build_lightrag_index(
+            articles,
+            embed_fn=batch_embed,
+            top_k=5,
+            graph_weight=0.3,
+            dense_weight=0.7,
+        )
+        return retriever, retriever.metadata, None, None
+
+    # Baseline: plain FAISS dense retrieval
     metadata = []
     texts = []
     for art in articles:
@@ -168,9 +190,7 @@ def _build_index(articles: list[dict]) -> tuple:
         })
         texts.append(art["body"])
 
-    embeddings = model.encode(texts, normalize_embeddings=True)
-    embeddings = np.array(embeddings, dtype=np.float32)
-
+    embeddings = batch_embed(texts)
     dim = embeddings.shape[1]
     index = faiss.IndexFlatIP(dim)
     index.add(embeddings)
@@ -182,11 +202,24 @@ def _build_index(articles: list[dict]) -> tuple:
     return index, metadata, embed_fn, None
 
 
-def _retrieve(query: str, index, metadata: list[dict], embed_fn, top_k: int = 5) -> list[dict]:
-    """Retrieve top-k chunks for a query."""
-    query_vec = embed_fn(query)
-    scores, indices = index.search(query_vec, top_k)
+def _retrieve(query: str, index_or_retriever, metadata: list[dict], embed_fn, top_k: int = 5) -> list[dict]:
+    """Retrieve top-k chunks — delegates to LightRAG or plain FAISS."""
+    if _LIGHTRAG_AVAILABLE and hasattr(index_or_retriever, "retrieve"):
+        chunks = index_or_retriever.retrieve(query, top_k=top_k)
+        return [
+            {
+                "chunk_id": c.chunk_id,
+                "text": c.text,
+                "score": c.score,
+                "article_id": c.article_id,
+                "article_title": c.article_title,
+            }
+            for c in chunks
+        ]
 
+    # Plain FAISS path (baseline)
+    query_vec = embed_fn(query)
+    scores, indices = index_or_retriever.search(query_vec, top_k)
     results = []
     for score, idx in zip(scores[0], indices[0]):
         if idx == -1:
@@ -212,7 +245,7 @@ def _is_attributed(chunk_text: str, key_terms: list[str]) -> bool:
     return any(term.lower() in lower for term in key_terms)
 
 
-def run_benchmark(test_cases: list[dict], index, metadata, embed_fn) -> dict:
+def run_benchmark(test_cases: list[dict], index_or_retriever, metadata, embed_fn) -> dict:
     attributed = 0
     attributed_sentences = 0
     total_relevant_retrieved = 0
@@ -221,7 +254,7 @@ def run_benchmark(test_cases: list[dict], index, metadata, embed_fn) -> dict:
 
     for tc in test_cases:
         t0 = time.perf_counter()
-        results = _retrieve(tc["query"], index, metadata, embed_fn, top_k=5)
+        results = _retrieve(tc["query"], index_or_retriever, metadata, embed_fn, top_k=5)
         elapsed_ms = (time.perf_counter() - t0) * 1000
         latencies_ms.append(elapsed_ms)
 
@@ -261,7 +294,12 @@ def main() -> None:
 
     print(f"[eval] variant={args.variant} ref={args.ref} seed={args.seed}", file=sys.stderr)
 
-    index, metadata, embed_fn, error = _build_index(ARTICLES)
+    print(
+        f"[eval] LightRAG available: {_LIGHTRAG_AVAILABLE}",
+        file=sys.stderr,
+    )
+
+    index_or_retriever, metadata, embed_fn, error = _build_index(ARTICLES)
     if error:
         metrics = {
             "attribution_score": 0.0,
@@ -271,7 +309,8 @@ def main() -> None:
             "error": f"Could not build index: {error}",
         }
     else:
-        metrics = run_benchmark(TEST_CASES, index, metadata, embed_fn)
+        metrics = run_benchmark(TEST_CASES, index_or_retriever, metadata, embed_fn)
+    metrics["lightrag_enabled"] = _LIGHTRAG_AVAILABLE
 
     print(json.dumps(metrics))
     sys.exit(0)
