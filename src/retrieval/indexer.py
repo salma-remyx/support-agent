@@ -138,3 +138,31 @@ class KnowledgeBaseIndexer:
             index.ntotal,
             output_dir,
         )
+        return metadata
+
+    def build_graph_index(
+        self,
+        metadata: list[dict],
+        output_dir: str = "data/indices",
+        entity_overlap_threshold: int = 2,
+    ) -> None:
+        """Build and persist a LightRAG knowledge graph from chunk metadata.
+
+        Call this after build_index() to add graph-based indexing alongside
+        the existing FAISS index.
+
+        Args:
+            metadata:                 Chunk metadata list returned by build_index().
+            output_dir:               Directory where the graph JSON is written.
+            entity_overlap_threshold: Min shared entities required to create an edge.
+        """
+        from src.retrieval.graph_indexer import GraphIndexBuilder
+
+        builder = GraphIndexBuilder(
+            entity_overlap_threshold=entity_overlap_threshold
+        )
+        graph = builder.build_graph(metadata)
+        out = Path(output_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        graph.save(str(out / "help_center_graph.json"))
+        logger.info("Graph index written to %s", output_dir)

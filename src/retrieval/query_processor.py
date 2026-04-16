@@ -65,3 +65,51 @@ def expand_query(query: str) -> list[str]:
     """
     # TODO: Implement query expansion (Experiment 9)
     return [query]
+
+
+def classify_query_scope(query: str) -> str:
+    """Determine the appropriate LightRAG retrieval mode for a query.
+
+    Classifies a query as:
+      - "local"  – specific, entity-centric question (best served by graph
+                   neighbor expansion around a few seed chunks)
+      - "global" – broad or thematic question (best served by community-level
+                   summaries across the whole knowledge graph)
+      - "hybrid" – ambiguous; use both modes and merge results
+
+    Heuristics:
+      * Short queries with named entities / error codes → local
+      * Queries asking "how", "what is", "overview", "all" → global
+      * Everything else → hybrid
+
+    Args:
+        query: Preprocessed query string.
+
+    Returns:
+        One of "local", "global", or "hybrid".
+    """
+    tokens = query.lower().split()
+    n_tokens = len(tokens)
+
+    # Global indicators: conceptual / overview questions
+    # Use word-boundary regex to avoid false substring matches (e.g. "all" in "calling").
+    global_patterns = [
+        r'\ball\b', r'\boverview\b', r'\bexplain\b', r'\bdescribe\b',
+        r'\bwhat is\b', r'\bhow does\b', r'\bsummarize\b', r'\bsummary\b',
+        r'\bgeneral\b', r'\bbroadly\b', r'\beverything\b',
+        r'\blist\b', r'\btypes\b', r'\bkinds\b', r'\bcategories\b',
+    ]
+    q_lower = query.lower()
+    for pattern in global_patterns:
+        if re.search(pattern, q_lower):
+            return "global"
+
+    # Local indicators: specific references, error codes, short precise queries
+    has_error_code = bool(re.search(r'\b(error|code|err)\s*\d+\b', query.lower()))
+    has_specific_term = bool(re.search(r'\b[A-Z]{2,}\b', query))  # acronyms
+    is_short_precise = n_tokens <= 8
+
+    if has_error_code or (has_specific_term and is_short_precise):
+        return "local"
+
+    return "hybrid"

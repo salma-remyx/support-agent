@@ -1,8 +1,8 @@
 # Retrieval pipeline configuration
-# Last updated: Experiment 3 (RAG over knowledge base)
+# Last updated: Experiment 4 / Liiiiight4 (LightRAG graph-based retrieval)
 
 retrieval:
-  method: "dense"           # dense-only embedding search
+  method: "lightrag"        # dual-level graph + dense retrieval
   embedding_model: "text-embedding-3-small"
   embedding_dim: 1536
   top_k: 5
@@ -18,13 +18,29 @@ retrieval:
     index_path: "data/indices/help_center.faiss"
     metadata_path: "data/indices/help_center_meta.json"
 
-  # NOTE: No hybrid search yet. Dense-only retrieval.
-  # Experiment 7 will test BM25 + dense + cross-encoder re-ranking.
+  # NOTE: No BM25 hybrid yet. Experiment 7 will add BM25 + cross-encoder.
   hybrid:
     enabled: false
     bm25_weight: 0.3
     dense_weight: 0.7
     reranker: null
+
+# LightRAG graph index settings (Experiment 4 / arXiv:2410.05779)
+graph:
+  enabled: true
+  graph_path: "data/indices/help_center_graph.json"
+
+  # Graph construction
+  entity_overlap_threshold: 2   # min shared entities to add a semantic edge
+
+  # Dual-level retrieval parameters
+  max_hops: 1                   # graph traversal depth for local retrieval
+  local_top_k: 3                # seed chunks for local neighbor expansion
+  global_top_k: 3               # community representatives for global retrieval
+  min_community_size: 2         # ignore communities smaller than this
+
+  # Default retrieval mode: "local" | "global" | "hybrid"
+  default_mode: "hybrid"
 
 query_processing:
   expansion:
