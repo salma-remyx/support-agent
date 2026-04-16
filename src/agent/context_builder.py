@@ -29,11 +29,13 @@ def build_context(
     ticket: Ticket,
     retrieved_chunks: list[RetrievedChunk],
     conversation_history: Optional[list[dict]] = None,
+    graph_context: Optional[str] = None,
 ) -> str:
     """Build the full context string for the response generation LLM.
 
     Sections:
-      1. Retrieved knowledge base articles (from dense retrieval)
+      0. Knowledge graph relationships (LightRAG graph context, if available)
+      1. Retrieved knowledge base articles (from graph-vector hybrid retrieval)
       2. Conversation history (compressed if long)
       3. Static few-shot examples by category
 
@@ -41,11 +43,20 @@ def build_context(
         ticket: The current ticket being processed.
         retrieved_chunks: Chunks from the knowledge base retriever.
         conversation_history: Prior turns in this conversation.
+        graph_context: Optional graph neighbourhood summary from LightRAG
+            GraphAugmentedRetriever.  When provided, it is prepended to the
+            KB section to give the LLM relational context between entities.
 
     Returns:
         Formatted context string to include in the LLM prompt.
     """
     sections = []
+
+    # ── Knowledge graph context (LightRAG) ───────────────────────────
+    if graph_context:
+        sections.append(
+            f"## Knowledge Graph Relationships\n\n{graph_context}"
+        )
 
     # ── Knowledge base context ────────────────────────────────────────
     if retrieved_chunks:
