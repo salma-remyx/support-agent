@@ -2,12 +2,15 @@
 Context builder for the response generation LLM.
 
 Assembles the context window from retrieved knowledge base chunks,
-conversation history, and (future) dynamic few-shot examples.
+conversation history, (future) dynamic few-shot examples, and
+the LightRAG knowledge graph context.
 
 History:
   - Experiment 3: Built initial context assembly for RAG
   - Experiment 10: Added conversation memory with summary compression
   - Experiment 12: TODO - Add retrieval-augmented dynamic few-shot examples
+  - llight2: Integrate LightRAG graph context for richer retrieval
+             (arXiv 2410.05779)
 """
 from __future__ import annotations
 
@@ -23,24 +26,31 @@ logger = logging.getLogger(__name__)
 MAX_RETRIEVAL_TOKENS = 2000
 MAX_HISTORY_TOKENS = 1500
 MAX_EXAMPLES_TOKENS = 800
+MAX_GRAPH_TOKENS = 600  # LightRAG graph context budget
 
 
 def build_context(
     ticket: Ticket,
     retrieved_chunks: list[RetrievedChunk],
     conversation_history: Optional[list[dict]] = None,
+    graph_context: Optional[list[dict]] = None,
 ) -> str:
     """Build the full context string for the response generation LLM.
 
     Sections:
       1. Retrieved knowledge base articles (from dense retrieval)
-      2. Conversation history (compressed if long)
-      3. Static few-shot examples by category
+      2. Knowledge graph context (LightRAG local + global entities)
+      3. Conversation history (compressed if long)
+      4. Static few-shot examples by category
 
     Args:
         ticket: The current ticket being processed.
         retrieved_chunks: Chunks from the knowledge base retriever.
         conversation_history: Prior turns in this conversation.
+        graph_context: Entity/community dicts from LightRAG graph retrieval.
+            When provided, graph entities and topic clusters are surfaced
+            before the conversation history to ground the LLM answer in the
+            structured knowledge graph.
 
     Returns:
         Formatted context string to include in the LLM prompt.
@@ -58,6 +68,12 @@ def build_context(
             )
         sections.append("\n".join(kb_lines))
 
+    # ── Knowledge graph context (LightRAG) ───────────────────────────
+    if graph_context:
+        graph_section = _format_graph_context(graph_context)
+        if graph_section:
+            sections.append(graph_section)
+
     # ── Conversation history ──────────────────────────────────────────
     if conversation_history:
         history_text = _format_conversation_history(conversation_history)
@@ -72,6 +88,48 @@ def build_context(
         sections.append(f"## Example Resolved Tickets\n\n{examples}")
 
     return "\n\n---\n\n".join(sections)
+
+
+def _format_graph_context(graph_context: list[dict]) -> str:
+    """Format LightRAG graph context (entities and communities) for the LLM.
+
+    Separates entity-level results (local retrieval) from community-level
+    results (global retrieval) and renders each as a concise bullet list
+    within the LightRAG graph context section of the prompt.
+
+    Args:
+        graph_context: List of context dicts produced by dual_level_retrieve().
+            Each dict has a "type" key of "entity", "neighbor", or "community".
+
+    Returns:
+        Formatted string, or empty string if nothing useful is present.
+    """
+    entities = [c for c in graph_context if c.get("type") in ("entity", "neighbor")]
+    communities = [c for c in graph_context if c.get("type") == "community"]
+
+    if not entities and not communities:
+        return ""
+
+    lines = ["## Knowledge Graph Context (LightRAG)\n"]
+
+    if entities:
+        lines.append("### Related Entities")
+        for ctx in entities:
+            relation_note = (
+                f" — via: *{ctx['relation']}*" if ctx.get("relation") else ""
+            )
+            etype = ctx.get("entity_type", "GENERAL")
+            desc = ctx.get("description", "")
+            lines.append(
+                f"- **{ctx['name']}** [{etype}]: {desc}{relation_note}"
+            )
+
+    if communities:
+        lines.append("\n### Topic Communities")
+        for ctx in communities:
+            lines.append(f"- {ctx.get('description', '')}")
+
+    return "\n".join(lines)
 
 
 def _format_conversation_history(history: list[dict]) -> str:

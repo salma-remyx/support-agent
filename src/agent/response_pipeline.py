@@ -10,6 +10,8 @@ History:
   - Experiment 6: TODO - Add self-critique guardrail step before send
   - Experiment 10: Added conversation memory compression
   - Experiment 14: Added sentiment-based tone calibration
+  - llight2: Integrated LightRAG dual-level retrieval + graph context
+             (arXiv 2410.05779)
 """
 from __future__ import annotations
 
@@ -28,8 +30,13 @@ from src.agent.intake import (
     detect_sentiment,
 )
 from src.agent.context_builder import build_context
-from src.retrieval.dense import retrieve_context
-from src.retrieval.query_processor import preprocess_query
+from src.retrieval.dense import get_retriever, retrieve_context
+from src.retrieval.query_processor import (
+    RetrievalMode,
+    dual_level_retrieve,
+    load_graph_if_available,
+    preprocess_query,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -115,14 +122,31 @@ def generate_response(ticket: Ticket) -> AgentResponse:
     ticket.sentiment = detect_sentiment(ticket)
 
     # Step 3: Retrieve relevant knowledge base context
+    # Uses LightRAG dual-level retrieval when a knowledge graph is available,
+    # falling back to dense-only retrieval otherwise.
     cleaned_query = preprocess_query(ticket.message)
-    chunks = retrieve_context(cleaned_query, top_k=5)
 
-    # Step 4: Build context
+    graph = load_graph_if_available()
+    graph_context: list[dict] = []
+
+    if graph is not None and len(graph) > 0:
+        retriever = get_retriever()
+        chunks, graph_context = dual_level_retrieve(
+            query=cleaned_query,
+            graph=graph,
+            dense_retriever=retriever,
+            mode=RetrievalMode.HYBRID,
+            top_k=5,
+        )
+    else:
+        chunks = retrieve_context(cleaned_query, top_k=5)
+
+    # Step 4: Build context (includes LightRAG graph context when available)
     context = build_context(
         ticket=ticket,
         retrieved_chunks=chunks,
         conversation_history=ticket.conversation_history,
+        graph_context=graph_context if graph_context else None,
     )
 
     # Step 5: Generate response
