@@ -1,8 +1,8 @@
 # Retrieval pipeline configuration
-# Last updated: Experiment 3 (RAG over knowledge base)
+# Last updated: Liiiiiiight5 (LightRAG graph-based indexing + dual-level retrieval)
 
 retrieval:
-  method: "dense"           # dense-only embedding search
+  method: "graph_hybrid"     # LightRAG: graph + dense hybrid retrieval
   embedding_model: "text-embedding-3-small"
   embedding_dim: 1536
   top_k: 5
@@ -18,7 +18,18 @@ retrieval:
     index_path: "data/indices/help_center.faiss"
     metadata_path: "data/indices/help_center_meta.json"
 
-  # NOTE: No hybrid search yet. Dense-only retrieval.
+  # LightRAG knowledge graph (Liiiiiiight5)
+  graph:
+    enabled: true
+    graph_path: "data/indices/knowledge_graph.json"
+    max_entities_per_chunk: 20
+    # Dual-level retrieval mode: "local", "global", or "hybrid"
+    retrieval_mode: "hybrid"
+    # Score boosts for graph-matched chunks
+    graph_boost_local: 0.10
+    graph_boost_global: 0.05
+
+  # NOTE: No BM25 yet. Dense + graph hybrid.
   # Experiment 7 will test BM25 + dense + cross-encoder re-ranking.
   hybrid:
     enabled: false
