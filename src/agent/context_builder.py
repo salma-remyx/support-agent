@@ -7,6 +7,10 @@ conversation history, and (future) dynamic few-shot examples.
 History:
   - Experiment 3: Built initial context assembly for RAG
   - Experiment 10: Added conversation memory with summary compression
+  - MMmmMRag: Integrated MiniRAG topology-enhanced retrieval. The retrieved
+    chunks are reranked via the heterogeneous graph before context assembly,
+    improving attribution for queries that mention named entities present in
+    the knowledge base.
   - Experiment 12: TODO - Add retrieval-augmented dynamic few-shot examples
 """
 from __future__ import annotations
@@ -29,31 +33,56 @@ def build_context(
     ticket: Ticket,
     retrieved_chunks: list[RetrievedChunk],
     conversation_history: Optional[list[dict]] = None,
+    use_graph_reranking: bool = True,
+    index_dir: str = "data/indices",
 ) -> str:
     """Build the full context string for the response generation LLM.
 
     Sections:
-      1. Retrieved knowledge base articles (from dense retrieval)
+      1. Retrieved knowledge base articles (graph-reranked via MiniRAG)
       2. Conversation history (compressed if long)
       3. Static few-shot examples by category
+
+    When *use_graph_reranking* is True (default) the chunks are reranked
+    using the topology-enhanced scoring from the MiniRAG heterogeneous
+    graph before they are formatted into the context window.  If the graph
+    index is not available the dense ordering is preserved unchanged.
 
     Args:
         ticket: The current ticket being processed.
         retrieved_chunks: Chunks from the knowledge base retriever.
         conversation_history: Prior turns in this conversation.
+        use_graph_reranking: Apply MiniRAG topology-enhanced reranking.
+        index_dir: Directory that contains the graph index JSON file.
 
     Returns:
         Formatted context string to include in the LLM prompt.
     """
+    from src.retrieval.query_processor import graph_retrieve
+
     sections = []
+
+    # ── MiniRAG: topology-enhanced reranking ──────────────────────────
+    if use_graph_reranking and retrieved_chunks:
+        try:
+            query_text = ticket.message
+            retrieved_chunks = graph_retrieve(
+                query=query_text,
+                dense_chunks=retrieved_chunks,
+                index_dir=index_dir,
+            )
+        except Exception as exc:  # noqa: BLE001
+            # Never let graph reranking break context assembly
+            logger.warning("Graph reranking failed, using dense order: %s", exc)
 
     # ── Knowledge base context ────────────────────────────────────────
     if retrieved_chunks:
         kb_lines = ["## Relevant Knowledge Base Articles\n"]
         for i, chunk in enumerate(retrieved_chunks, 1):
+            topology_tag = " [graph-reranked]" if chunk.metadata.get("topology_enhanced") else ""
             kb_lines.append(
                 f"### [{i}] {chunk.article_title} "
-                f"(category: {chunk.category}, relevance: {chunk.score:.2f})\n"
+                f"(category: {chunk.category}, relevance: {chunk.score:.2f}{topology_tag})\n"
                 f"{chunk.text}\n"
             )
         sections.append("\n".join(kb_lines))
