@@ -26,6 +26,14 @@ retrieval:
     dense_weight: 0.7
     reranker: null
 
+  # LightRAG graph-structured retrieval (arxiv:2410.05779)
+  graph:
+    enabled: true
+    graph_path: "data/indices/help_center_graph.json"
+    dense_weight: 0.7        # weight for dense (low-level) scores in fusion
+    graph_weight: 0.3        # weight for graph (high-level) scores in fusion
+    max_hops: 1              # graph traversal depth for high-level retrieval
+
 query_processing:
   expansion:
     enabled: false          # Experiment 9 will test query expansion
