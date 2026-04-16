@@ -1,8 +1,8 @@
 # Retrieval pipeline configuration
-# Last updated: Experiment 3 (RAG over knowledge base)
+# Last updated: liiight3 (LightRAG graph-structured indexing + dual-level retrieval)
 
 retrieval:
-  method: "dense"           # dense-only embedding search
+  method: "dual"            # dual-level: dense + graph (LightRAG)
   embedding_model: "text-embedding-3-small"
   embedding_dim: 1536
   top_k: 5
@@ -17,6 +17,16 @@ retrieval:
     type: "faiss"
     index_path: "data/indices/help_center.faiss"
     metadata_path: "data/indices/help_center_meta.json"
+
+  # LightRAG: knowledge graph stored alongside the FAISS index
+  graph:
+    enabled: true
+    graph_path: "data/indices/knowledge_graph.json"
+    entity_extraction: "regex"    # "regex" (local) or "llm" (higher quality)
+    max_entities_per_chunk: 20
+    local_top_k: 3                # chunks per matched entity (local leg)
+    global_top_k: 2               # chunks per neighbour entity (global leg)
+    global_hop_limit: 1           # graph traversal depth for global leg
 
   # NOTE: No hybrid search yet. Dense-only retrieval.
   # Experiment 7 will test BM25 + dense + cross-encoder re-ranking.
