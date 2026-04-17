@@ -4,6 +4,13 @@ Knowledge base indexer.
 Reads help center articles, chunks them, embeds them, and builds
 the FAISS index used by dense.py for retrieval.
 
+Retro-li enhancements (Experiment 6):
+  - Non-parametric memory regularization: Gaussian noise is added to stored
+    embeddings during index construction. This smooths the embedding space,
+    improving robustness when incoming queries are noisy or from shifted domains.
+  - Regularization parameters are controlled via configs/retrieval.yaml under
+    the `retro_li.regularization` key.
+
 Usage:
     python -m scripts.index_knowledge_base --source data/help_center/
 """
@@ -15,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
+import numpy as np
 import yaml
 
 logger = logging.getLogger(__name__)
@@ -45,15 +53,56 @@ class Chunk:
     updated_at: str
 
 
+def regularize_embeddings(
+    vectors: np.ndarray,
+    noise_std: float = 0.01,
+    normalize: bool = True,
+) -> np.ndarray:
+    """Apply non-parametric memory regularization to embedding vectors.
+
+    Adds small isotropic Gaussian noise to each stored embedding, smoothing
+    the index manifold so that approximate nearest-neighbor search is more
+    robust to noisy or domain-shifted query embeddings (Retro-li §3.2).
+
+    Args:
+        vectors: Float32 array of shape (N, D) — the raw embeddings.
+        noise_std: Standard deviation of the Gaussian noise to add.
+        normalize: Re-normalize to unit L2 norm after adding noise so the
+                   inner-product index still approximates cosine similarity.
+
+    Returns:
+        Regularized float32 array of the same shape.
+    """
+    import faiss
+
+    rng = np.random.default_rng(seed=42)
+    noise = rng.normal(0.0, noise_std, size=vectors.shape).astype(np.float32)
+    regularized = vectors + noise
+    if normalize:
+        faiss.normalize_L2(regularized)
+    return regularized
+
+
 class KnowledgeBaseIndexer:
-    """Chunks articles and builds a FAISS index."""
+    """Chunks articles and builds a FAISS index.
+
+    Retro-li regularization is applied during `build_index` when enabled
+    in the config, inserting regularized embeddings into the FAISS store.
+    """
 
     def __init__(self, config_path: str = "configs/retrieval.yaml"):
         with open(config_path) as f:
-            cfg = yaml.safe_load(f)["retrieval"]
+            full_cfg = yaml.safe_load(f)
+        cfg = full_cfg["retrieval"]
         self.chunk_size = cfg["chunking"]["chunk_size"]
         self.overlap = cfg["chunking"]["overlap"]
         self.embedding_model = cfg["embedding_model"]
+
+        retro_cfg = full_cfg.get("retro_li", {})
+        reg_cfg = retro_cfg.get("regularization", {})
+        self.regularization_enabled: bool = retro_cfg.get("enabled", False) and reg_cfg.get("enabled", False)
+        self.noise_std: float = reg_cfg.get("noise_std", 0.01)
+        self.normalize_after_noise: bool = reg_cfg.get("normalize_after_noise", True)
 
     def chunk_article(self, article: Article) -> Iterator[Chunk]:
         """Split an article body into fixed-size token chunks."""
@@ -106,8 +155,19 @@ class KnowledgeBaseIndexer:
 
         vectors = np.array(embeddings, dtype=np.float32)
 
-        # Build FAISS index (inner product for cosine similarity on normalized vectors)
+        # Normalize first, then optionally apply Retro-li non-parametric regularization
         faiss.normalize_L2(vectors)
+        if self.regularization_enabled:
+            vectors = regularize_embeddings(
+                vectors,
+                noise_std=self.noise_std,
+                normalize=self.normalize_after_noise,
+            )
+            logger.info(
+                "Applied non-parametric memory regularization (noise_std=%.4f)",
+                self.noise_std,
+            )
+
         index = faiss.IndexFlatIP(vectors.shape[1])
         index.add(vectors)
 

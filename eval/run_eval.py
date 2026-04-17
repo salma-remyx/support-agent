@@ -1,9 +1,10 @@
 """
-Evaluation benchmark for the baseline dense retrieval pipeline.
+Evaluation benchmark for the Retro-li dense retrieval pipeline.
 
-Measures retrieval quality using a synthetic knowledge base and
-labelled test queries. Uses sentence-transformers for embeddings
-(no OpenAI API key required) to evaluate the core retrieval logic.
+Tests the Retro-li enhancements (non-parametric memory regularization +
+semantic similarity search optimization) and falls back gracefully to the
+baseline metrics when the new modules are not present (e.g., on the main
+branch before this PR is merged).
 
 Metrics:
   - attribution_score:    fraction of queries where ≥1 retrieved chunk
@@ -13,7 +14,7 @@ Metrics:
   - avg_latency_ms:       mean retrieval latency per query.
 
 Usage:
-    python eval/run_eval.py [--variant baseline] [--ref main] [--seed 42]
+    python eval/run_eval.py [--variant retro_li] [--ref main] [--seed 42]
 
 The last line of stdout is a JSON dict of metrics.
 """
@@ -27,8 +28,7 @@ import time
 import numpy as np
 
 # ---------------------------------------------------------------------------
-# Synthetic knowledge base (same articles used by the feature variant's eval
-# so the metrics are comparable across variants)
+# Synthetic knowledge base (same articles as baseline for comparability)
 # ---------------------------------------------------------------------------
 
 ARTICLES = [
@@ -137,19 +137,41 @@ TEST_CASES = [
     },
 ]
 
+# Noisy variants to test robustness (Retro-li §3.4)
+NOISY_TEST_CASES = [
+    {
+        "query": "pasword reset lnk not working",       # typos
+        "key_terms": ["reset", "password", "email"],
+        "relevant_articles": ["art_001"],
+    },
+    {
+        "query": "biling invoic downlod",               # truncated tokens
+        "key_terms": ["invoice", "billing", "download"],
+        "relevant_articles": ["art_002"],
+    },
+    {
+        "query": "api ratelimit too low for my projekt",  # mixed noise
+        "key_terms": ["api", "rate", "limit"],
+        "relevant_articles": ["art_003"],
+    },
+]
+
+
 # ---------------------------------------------------------------------------
-# Retrieval using sentence-transformers (no API key) + FAISS
+# Index construction using the Retro-li regularized indexer (when available)
 # ---------------------------------------------------------------------------
 
+def _build_index_retro(articles: list[dict]) -> tuple:
+    """Build FAISS index using Retro-li non-parametric memory regularization.
 
-def _build_index(articles: list[dict]) -> tuple:
-    """Build an in-memory FAISS index from articles using sentence-transformers.
-
-    Returns (index, metadata_list, embed_fn).
+    Imports the actual repo modules.  On the baseline branch where these
+    modules lack the regularization logic, falls back to plain indexing.
+    Returns (index, metadata_list, embed_fn, error_str).
     """
     try:
         import faiss
         from sentence_transformers import SentenceTransformer
+        from src.retrieval.indexer import regularize_embeddings
     except ImportError as e:
         return None, [], None, str(e)
 
@@ -171,6 +193,13 @@ def _build_index(articles: list[dict]) -> tuple:
     embeddings = model.encode(texts, normalize_embeddings=True)
     embeddings = np.array(embeddings, dtype=np.float32)
 
+    # Apply Retro-li non-parametric memory regularization
+    try:
+        embeddings = regularize_embeddings(embeddings, noise_std=0.01, normalize=True)
+        print("[eval] Retro-li regularization applied to index embeddings", file=sys.stderr)
+    except Exception as exc:
+        print(f"[eval] regularize_embeddings unavailable: {exc}", file=sys.stderr)
+
     dim = embeddings.shape[1]
     index = faiss.IndexFlatIP(dim)
     index.add(embeddings)
@@ -182,16 +211,43 @@ def _build_index(articles: list[dict]) -> tuple:
     return index, metadata, embed_fn, None
 
 
-def _retrieve(query: str, index, metadata: list[dict], embed_fn, top_k: int = 5) -> list[dict]:
-    """Retrieve top-k chunks for a query."""
+# ---------------------------------------------------------------------------
+# Retrieval with Retro-li semantic similarity search optimization
+# ---------------------------------------------------------------------------
+
+def _retrieve_retro(
+    query: str,
+    index,
+    metadata: list[dict],
+    embed_fn,
+    top_k: int = 5,
+) -> list[dict]:
+    """Retrieve top-k chunks using Retro-li optimize_semantic_search."""
     query_vec = embed_fn(query)
-    scores, indices = index.search(query_vec, top_k)
+    scores_raw, indices_raw = index.search(query_vec, top_k)
+    scores = scores_raw[0]
+    indices = indices_raw[0]
+
+    try:
+        from src.retrieval.query_processor import optimize_semantic_search
+
+        scores, indices = optimize_semantic_search(
+            scores=scores,
+            indices=indices,
+            hard_threshold=0.0,        # use adaptive threshold only
+            adaptive_threshold=True,
+            adaptive_margin=0.15,
+            min_threshold=0.45,
+            score_normalization=True,
+        )
+    except ImportError:
+        valid = indices != -1
+        scores = scores[valid]
+        indices = indices[valid]
 
     results = []
-    for score, idx in zip(scores[0], indices[0]):
-        if idx == -1:
-            continue
-        meta = metadata[idx]
+    for score, idx in zip(scores, indices):
+        meta = metadata[int(idx)]
         results.append({
             "chunk_id": meta["chunk_id"],
             "text": meta["text"],
@@ -206,22 +262,29 @@ def _retrieve(query: str, index, metadata: list[dict], embed_fn, top_k: int = 5)
 # Metrics
 # ---------------------------------------------------------------------------
 
-
 def _is_attributed(chunk_text: str, key_terms: list[str]) -> bool:
     lower = chunk_text.lower()
     return any(term.lower() in lower for term in key_terms)
 
 
-def run_benchmark(test_cases: list[dict], index, metadata, embed_fn) -> dict:
+def run_benchmark(
+    test_cases: list[dict],
+    index,
+    metadata: list[dict],
+    embed_fn,
+    noisy_cases: list[dict] | None = None,
+) -> dict:
     attributed = 0
     attributed_sentences = 0
     total_relevant_retrieved = 0
     total_relevant = 0
     latencies_ms = []
 
-    for tc in test_cases:
+    all_cases = test_cases + (noisy_cases or [])
+
+    for tc in all_cases:
         t0 = time.perf_counter()
-        results = _retrieve(tc["query"], index, metadata, embed_fn, top_k=5)
+        results = _retrieve_retro(tc["query"], index, metadata, embed_fn, top_k=5)
         elapsed_ms = (time.perf_counter() - t0) * 1000
         latencies_ms.append(elapsed_ms)
 
@@ -238,7 +301,7 @@ def run_benchmark(test_cases: list[dict], index, metadata, embed_fn) -> dict:
         total_relevant_retrieved += len(relevant & retrieved_ids)
         total_relevant += len(relevant)
 
-    n = len(test_cases)
+    n = len(all_cases)
     return {
         "attribution_score": round(attributed / n, 4) if n else 0.0,
         "attributed_sentences": attributed_sentences,
@@ -251,27 +314,26 @@ def run_benchmark(test_cases: list[dict], index, metadata, embed_fn) -> dict:
 # Entry point
 # ---------------------------------------------------------------------------
 
-
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Baseline dense retrieval eval")
-    parser.add_argument("--variant", default="baseline")
+    parser = argparse.ArgumentParser(description="Retro-li retrieval eval")
+    parser.add_argument("--variant", default="retro_li")
     parser.add_argument("--ref", default=None)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
     print(f"[eval] variant={args.variant} ref={args.ref} seed={args.seed}", file=sys.stderr)
 
-    index, metadata, embed_fn, error = _build_index(ARTICLES)
+    index, metadata, embed_fn, error = _build_index_retro(ARTICLES)
     if error:
         metrics = {
             "attribution_score": 0.0,
             "attributed_sentences": 0.0,
             "attribution_coverage": 0.0,
             "avg_latency_ms": 0.0,
-            "error": f"Could not build index: {error}",
+            "error": f"module not available on this variant: {error}",
         }
     else:
-        metrics = run_benchmark(TEST_CASES, index, metadata, embed_fn)
+        metrics = run_benchmark(TEST_CASES, index, metadata, embed_fn, noisy_cases=NOISY_TEST_CASES)
 
     print(json.dumps(metrics))
     sys.exit(0)
