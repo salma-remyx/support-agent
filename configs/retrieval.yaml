@@ -33,3 +33,19 @@ query_processing:
   preprocessing:
     lowercase: true
     strip_pii: true
+
+# Retro-li: Small-Scale RAG with noisy retrieval robustness and domain generalization
+retro_li:
+  enabled: true
+  regularization:
+    enabled: true
+    noise_std: 0.01           # Gaussian noise std for non-parametric memory regularization
+    normalize_after_noise: true  # Re-normalize L2 after adding noise
+  semantic_search:
+    score_normalization: true    # Normalize scores to [0,1] range before thresholding
+    adaptive_threshold: true     # Adapt cutoff based on top-score distribution
+    adaptive_margin: 0.15        # Include results within this margin of the top score
+    min_threshold: 0.45          # Floor for adaptive threshold (domain shift tolerance)
+  robustness:
+    ensemble_queries: 3          # Noisy query perturbations to ensemble for robust retrieval
+    query_noise_std: 0.005       # Noise std applied to query embedding during ensemble
