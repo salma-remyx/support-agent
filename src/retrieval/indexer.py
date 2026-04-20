@@ -4,6 +4,12 @@ Knowledge base indexer.
 Reads help center articles, chunks them, embeds them, and builds
 the FAISS index used by dense.py for retrieval.
 
+History:
+  - Experiment 3: Built FAISS index for dense retrieval
+  - MMmmMRag: Added semantic-aware heterogeneous graph indexing (MiniRAG)
+    alongside the FAISS index. The graph is stored as help_center_graph.json
+    and used by graph_indexer.py for topology-enhanced retrieval reranking.
+
 Usage:
     python -m scripts.index_knowledge_base --source data/help_center/
 """
@@ -80,10 +86,18 @@ class KnowledgeBaseIndexer:
             chunk_idx += 1
 
     def build_index(self, articles: list[Article], output_dir: str = "data/indices"):
-        """Chunk all articles, embed them, and write the FAISS index."""
+        """Chunk all articles, embed them, write the FAISS index, and build the
+        semantic-aware heterogeneous graph index (MiniRAG).
+
+        In addition to the FAISS index (help_center.faiss) and chunk metadata
+        (help_center_meta.json), this method now also produces the MiniRAG graph
+        (help_center_graph.json) stored in the same output directory.
+        """
         import faiss
         import numpy as np
         import openai
+
+        from src.retrieval.graph_indexer import GraphIndexer
 
         client = openai.OpenAI()
         all_chunks = []
@@ -111,7 +125,7 @@ class KnowledgeBaseIndexer:
         index = faiss.IndexFlatIP(vectors.shape[1])
         index.add(vectors)
 
-        # Write index and metadata
+        # Write FAISS index and chunk metadata
         out = Path(output_dir)
         out.mkdir(parents=True, exist_ok=True)
 
@@ -134,7 +148,23 @@ class KnowledgeBaseIndexer:
             json.dump(metadata, f)
 
         logger.info(
-            "Index built: %d vectors, written to %s",
+            "FAISS index built: %d vectors, written to %s",
             index.ntotal,
             output_dir,
         )
+
+        # ── MiniRAG: build the heterogeneous graph index ──────────────────
+        # Pass the normalized embeddings so the graph builder can add
+        # SIMILAR edges between semantically close chunk pairs.
+        chunk_ids = [c.chunk_id for c in all_chunks]
+        chunk_texts = [c.text for c in all_chunks]
+
+        gi = GraphIndexer()
+        gi.build_graph(
+            chunk_ids=chunk_ids,
+            chunk_texts=chunk_texts,
+            embeddings=vectors.tolist(),  # already L2-normalized
+        )
+        gi.save(output_dir)
+
+        logger.info("MiniRAG graph index built and written to %s", output_dir)
