@@ -33,3 +33,15 @@ query_processing:
   preprocessing:
     lowercase: true
     strip_pii: true
+
+# MRAGv3: Semantic-aware heterogeneous graph indexing + topology-enhanced retrieval
+# (MiniRAG: Towards Extremely Simple Retrieval-Augmented Generation, arXiv:2501.06713v3)
+graph:
+  enabled: true
+  index_dir: "data/indices"
+  max_entities_per_chunk: 20   # cap entity extraction per chunk
+  min_entity_freq: 1           # minimum frequency to include an entity node
+  retrieval:
+    expansion_hops: 2          # graph hops to expand from seed chunks
+    decay_factor: 0.7          # score decay per hop
+    max_expanded_nodes: 20     # max candidate nodes from expansion
