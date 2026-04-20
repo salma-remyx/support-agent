@@ -25,6 +25,28 @@ eval:
     - name: "policy_compliance"
       description: "Whether the response follows escalation and safety rules"
 
+    # Attribution metrics (Experiment URA-v2: understanding-retrieval-augmentation v2)
+    # Based on: "Understanding Retrieval Augmentation for Long-Form Question Answering"
+    # arXiv:2310.12150v2 — SALAD sentence-level attribution methodology
+    - name: "attribution_score"
+      description: "Fraction of response sentences attributable to retrieved evidence (0-1)"
+      primary: false
+      thresholds:
+        warn: 0.5
+        fail: 0.3
+
+    - name: "attributed_sentences"
+      description: "Raw count of response sentences with supporting evidence"
+
+    - name: "attribution_coverage"
+      description: "Fraction of sentences covered by at least one retrieved chunk (alias for attribution_score)"
+
+  # Attribution evaluation settings (Experiment URA-v2)
+  attribution:
+    enabled: true
+    overlap_threshold: 0.25   # Minimum token overlap to attribute a sentence
+    method: "lexical_overlap"  # lexical_overlap | nli (NLI not yet implemented)
+
   # LLM-as-judge (NOT YET IMPLEMENTED)
   # Experiment 11 will add shadow judge scoring here.
   judge:

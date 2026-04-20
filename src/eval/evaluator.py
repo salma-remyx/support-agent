@@ -5,6 +5,7 @@ Runs the agent against a labeled test suite and measures resolution rate,
 factual accuracy, and policy compliance.
 
 Built in Experiment 1. Extended in Experiment 11 with LLM-as-judge.
+Extended in Experiment URA-v2 with sentence-level attribution scoring.
 
 Usage:
     python -m scripts.run_eval --suite baseline-200 --output results/
@@ -45,6 +46,10 @@ class EvalResult:
     factual_accuracy: Optional[float] = None   # 0-1 score
     policy_compliance: Optional[bool] = None
     judge_scores: Optional[dict] = None          # From LLM-as-judge (Exp 11)
+    # Attribution metrics (Experiment URA-v2)
+    attribution_score: Optional[float] = None    # Fraction of attributed sentences
+    attributed_sentences: Optional[int] = None   # Count of attributed sentences
+    attribution_coverage: Optional[float] = None # Same as attribution_score (alias)
 
 
 @dataclass
@@ -57,6 +62,10 @@ class EvalSummary:
     resolution_rate: float
     avg_latency_ms: float
     by_category: dict = field(default_factory=dict)
+    # Attribution metrics (Experiment URA-v2)
+    avg_attribution_score: Optional[float] = None
+    avg_attributed_sentences: Optional[float] = None
+    avg_attribution_coverage: Optional[float] = None
 
 
 def load_eval_suite(suite_path: str) -> list[EvalCase]:
@@ -111,12 +120,20 @@ def run_eval(
             case.expected_resolved,
         )
 
+        # Compute attribution metrics from attribution log (Experiment URA-v2)
+        attribution_score, attributed_sentences, attribution_coverage = _compute_attribution_metrics(
+            agent_response.attribution_log
+        )
+
         result = EvalResult(
             case_id=case.case_id,
             category=case.category,
             resolved=resolved,
             response_text=agent_response.response_text,
             latency_ms=agent_response.latency_ms,
+            attribution_score=attribution_score,
+            attributed_sentences=attributed_sentences,
+            attribution_coverage=attribution_coverage,
         )
 
         # Optional LLM-as-judge scoring (Experiment 11)
@@ -151,6 +168,21 @@ def summarize(suite_name: str, results: list[EvalResult]) -> EvalSummary:
             else 0.0
         )
 
+    # Attribution aggregates (Experiment URA-v2)
+    attr_results = [r for r in results if r.attribution_score is not None]
+    avg_attribution_score = (
+        sum(r.attribution_score for r in attr_results) / len(attr_results)
+        if attr_results else None
+    )
+    avg_attributed_sentences = (
+        sum(r.attributed_sentences for r in attr_results) / len(attr_results)
+        if attr_results else None
+    )
+    avg_attribution_coverage = (
+        sum(r.attribution_coverage for r in attr_results) / len(attr_results)
+        if attr_results else None
+    )
+
     return EvalSummary(
         suite_name=suite_name,
         total_cases=len(results),
@@ -158,7 +190,33 @@ def summarize(suite_name: str, results: list[EvalResult]) -> EvalSummary:
         resolution_rate=resolved / len(results) if results else 0.0,
         avg_latency_ms=sum(r.latency_ms for r in results) / len(results) if results else 0.0,
         by_category=by_category,
+        avg_attribution_score=avg_attribution_score,
+        avg_attributed_sentences=avg_attributed_sentences,
+        avg_attribution_coverage=avg_attribution_coverage,
     )
+
+
+def _compute_attribution_metrics(
+    attribution_log: list,
+) -> tuple[Optional[float], Optional[int], Optional[float]]:
+    """Compute attribution score, attributed sentence count, and coverage.
+
+    Implements the SALAD-style automated attribution evaluation from
+    "Understanding Retrieval Augmentation for Long-Form Question Answering"
+    (arXiv:2310.12150v2).
+
+    Returns:
+        (attribution_score, attributed_sentences, attribution_coverage)
+        where attribution_score == attribution_coverage (fraction of attributed sentences).
+        Returns (None, None, None) when no attribution log is available.
+    """
+    if not attribution_log:
+        return None, None, None
+
+    total = len(attribution_log)
+    attributed = sum(1 for a in attribution_log if a.attributed)
+    coverage = attributed / total if total > 0 else 0.0
+    return coverage, attributed, coverage
 
 
 def _check_resolution(response: str, expected: str, should_resolve: bool) -> bool:

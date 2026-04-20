@@ -10,12 +10,14 @@ History:
   - Experiment 6: TODO - Add self-critique guardrail step before send
   - Experiment 10: Added conversation memory compression
   - Experiment 14: Added sentiment-based tone calibration
+  - Experiment URA-v2: Added sentence-level attribution logging (understanding-retrieval-augmentation v2)
 """
 from __future__ import annotations
 
 import logging
+import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 import yaml
@@ -28,10 +30,22 @@ from src.agent.intake import (
     detect_sentiment,
 )
 from src.agent.context_builder import build_context
-from src.retrieval.dense import retrieve_context
+from src.retrieval.dense import retrieve_context, RetrievedChunk
 from src.retrieval.query_processor import preprocess_query
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class SentenceAttribution:
+    """Attribution record for a single sentence in the generated response."""
+
+    sentence: str
+    sentence_index: int
+    attributed: bool
+    best_chunk_id: Optional[str]
+    best_chunk_score: float  # Lexical overlap score 0-1
+    supporting_chunk_ids: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -47,6 +61,81 @@ class AgentResponse:
     latency_ms: float
     escalated: bool = False
     escalation_reason: Optional[str] = None
+    # Sentence-level attribution log (Experiment URA-v2)
+    attribution_log: list[SentenceAttribution] = field(default_factory=list)
+
+
+# ── Sentence-level attribution (Experiment URA-v2) ───────────────────────
+
+_ATTRIBUTION_OVERLAP_THRESHOLD = 0.25  # Minimum token overlap to attribute a sentence
+
+
+def _tokenize(text: str) -> set[str]:
+    """Lowercase word-token set, stripping punctuation."""
+    return set(re.findall(r"\b[a-z]{3,}\b", text.lower()))
+
+
+def _compute_overlap(sentence_tokens: set[str], chunk_text: str) -> float:
+    """Compute Jaccard-like overlap between sentence tokens and a chunk."""
+    chunk_tokens = _tokenize(chunk_text)
+    if not sentence_tokens or not chunk_tokens:
+        return 0.0
+    intersection = sentence_tokens & chunk_tokens
+    return len(intersection) / len(sentence_tokens)
+
+
+def build_attribution_log(
+    response_text: str,
+    chunks: list[RetrievedChunk],
+    overlap_threshold: float = _ATTRIBUTION_OVERLAP_THRESHOLD,
+) -> list[SentenceAttribution]:
+    """Compute sentence-level attribution against retrieved chunks.
+
+    For each sentence in the response, determine whether it can be attributed
+    to at least one retrieved evidence chunk based on token overlap.
+
+    This implements the SALAD-style automated attribution evaluation described
+    in "Understanding Retrieval Augmentation for Long-Form Question Answering"
+    (arXiv:2310.12150v2).
+
+    Args:
+        response_text: The generated response string.
+        chunks: Evidence chunks retrieved during generation.
+        overlap_threshold: Minimum fractional token overlap to count as attributed.
+
+    Returns:
+        List of SentenceAttribution records, one per sentence.
+    """
+    # Split on sentence-ending punctuation while keeping the delimiter
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", response_text) if s.strip()]
+
+    log: list[SentenceAttribution] = []
+    for idx, sentence in enumerate(sentences):
+        sent_tokens = _tokenize(sentence)
+        best_chunk_id: Optional[str] = None
+        best_score = 0.0
+        supporting: list[str] = []
+
+        for chunk in chunks:
+            score = _compute_overlap(sent_tokens, chunk.text)
+            if score > best_score:
+                best_score = score
+                best_chunk_id = chunk.chunk_id
+            if score >= overlap_threshold:
+                supporting.append(chunk.chunk_id)
+
+        log.append(
+            SentenceAttribution(
+                sentence=sentence,
+                sentence_index=idx,
+                attributed=best_score >= overlap_threshold,
+                best_chunk_id=best_chunk_id,
+                best_chunk_score=best_score,
+                supporting_chunk_ids=supporting,
+            )
+        )
+
+    return log
 
 
 # ── Tone templates by sentiment (Experiment 14) ──────────────────────────
@@ -159,6 +248,17 @@ def generate_response(ticket: Ticket) -> AgentResponse:
     # Placeholder for the critique step:
     # response_text = _self_critique(response_text, ticket)
 
+    # Step 8: Build sentence-level attribution log (Experiment URA-v2)
+    attribution_log = build_attribution_log(response_text, chunks)
+    attributed = sum(1 for a in attribution_log if a.attributed)
+    total = len(attribution_log)
+    logger.info(
+        "Attribution: %d/%d sentences attributed (%.0f%%)",
+        attributed,
+        total,
+        100 * attributed / total if total else 0,
+    )
+
     latency = (time.time() - start) * 1000
 
     return AgentResponse(
@@ -171,4 +271,5 @@ def generate_response(ticket: Ticket) -> AgentResponse:
         latency_ms=latency,
         escalated=escalation_reason is not None,
         escalation_reason=escalation_reason,
+        attribution_log=attribution_log,
     )
