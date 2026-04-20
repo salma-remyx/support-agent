@@ -8,6 +8,9 @@ History:
   - Experiment 3: Built initial context assembly for RAG
   - Experiment 10: Added conversation memory with summary compression
   - Experiment 12: TODO - Add retrieval-augmented dynamic few-shot examples
+  - Experiment mmmrag: Graph-aware context with topology metadata display
+    (MiniRAG: marks graph-expanded chunks so the LLM can weight them
+    appropriately; entity-hub provenance shown for attribution)
 """
 from __future__ import annotations
 
@@ -48,12 +51,18 @@ def build_context(
     sections = []
 
     # ── Knowledge base context ────────────────────────────────────────
+    # MiniRAG (mmmrag): chunks may originate from dense retrieval OR from
+    # topology-enhanced graph expansion. Graph-expanded chunks are labelled
+    # so the LLM can apply appropriate confidence weighting.
     if retrieved_chunks:
         kb_lines = ["## Relevant Knowledge Base Articles\n"]
         for i, chunk in enumerate(retrieved_chunks, 1):
+            graph_tag = ""
+            if chunk.metadata.get("graph_expanded"):
+                graph_tag = " [graph-expanded]"
             kb_lines.append(
                 f"### [{i}] {chunk.article_title} "
-                f"(category: {chunk.category}, relevance: {chunk.score:.2f})\n"
+                f"(category: {chunk.category}, relevance: {chunk.score:.2f}{graph_tag})\n"
                 f"{chunk.text}\n"
             )
         sections.append("\n".join(kb_lines))

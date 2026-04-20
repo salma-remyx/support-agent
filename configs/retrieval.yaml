@@ -1,8 +1,8 @@
 # Retrieval pipeline configuration
-# Last updated: Experiment 3 (RAG over knowledge base)
+# Last updated: Experiment mmmrag (MiniRAG heterogeneous graph indexing)
 
 retrieval:
-  method: "dense"           # dense-only embedding search
+  method: "dense"           # dense-only embedding search (+ graph topology expansion)
   embedding_model: "text-embedding-3-small"
   embedding_dim: 1536
   top_k: 5
@@ -17,6 +17,15 @@ retrieval:
     type: "faiss"
     index_path: "data/indices/help_center.faiss"
     metadata_path: "data/indices/help_center_meta.json"
+
+  # MiniRAG: Heterogeneous graph index (mmmrag experiment)
+  # Builds a chunk-entity graph to enable topology-enhanced retrieval.
+  # SLM-friendly: no heavy NLP model needed, uses regex-based NER.
+  graph:
+    enabled: true
+    graph_path: "data/indices/help_center_graph.json"
+    max_hops: 2             # traversal depth from initial dense hits
+    max_expanded: 3         # max extra chunks added via graph expansion
 
   # NOTE: No hybrid search yet. Dense-only retrieval.
   # Experiment 7 will test BM25 + dense + cross-encoder re-ranking.

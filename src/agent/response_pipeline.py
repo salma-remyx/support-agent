@@ -29,7 +29,7 @@ from src.agent.intake import (
 )
 from src.agent.context_builder import build_context
 from src.retrieval.dense import retrieve_context
-from src.retrieval.query_processor import preprocess_query
+from src.retrieval.query_processor import preprocess_query, load_graph, topology_expand_chunks
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +117,35 @@ def generate_response(ticket: Ticket) -> AgentResponse:
     # Step 3: Retrieve relevant knowledge base context
     cleaned_query = preprocess_query(ticket.message)
     chunks = retrieve_context(cleaned_query, top_k=5)
+
+    # MiniRAG (mmmrag): Topology-Enhanced Retrieval via heterogeneous graph.
+    # Load the graph index and expand initial dense hits by walking chunk↔entity
+    # edges, surfacing related chunks that share semantic entity hubs.
+    try:
+        import yaml as _yaml
+        with open("configs/retrieval.yaml") as _f:
+            _rcfg = _yaml.safe_load(_f)["retrieval"]
+        _graph_cfg = _rcfg.get("graph", {})
+        if _graph_cfg.get("enabled", True):
+            import json as _json
+            _graph_data = load_graph(_graph_cfg.get("graph_path", "data/indices/help_center_graph.json"))
+            _meta_path = _rcfg["index"]["metadata_path"]
+            _chunk_meta = None
+            try:
+                with open(_meta_path) as _mf:
+                    _chunk_meta = _json.load(_mf)
+            except FileNotFoundError:
+                pass
+            chunks = topology_expand_chunks(
+                initial_chunks=chunks,
+                query=cleaned_query,
+                graph_data=_graph_data,
+                chunk_metadata=_chunk_meta,
+                max_hops=_graph_cfg.get("max_hops", 2),
+                max_expanded=_graph_cfg.get("max_expanded", 3),
+            )
+    except Exception as _e:
+        logger.debug("Graph expansion skipped: %s", _e)
 
     # Step 4: Build context
     context = build_context(
