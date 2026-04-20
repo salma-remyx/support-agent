@@ -1,8 +1,8 @@
 # Retrieval pipeline configuration
-# Last updated: Experiment 3 (RAG over knowledge base)
+# Last updated: MiniRAG experiment (heterogeneous graph indexing)
 
 retrieval:
-  method: "dense"           # dense-only embedding search
+  method: "graph"           # MiniRAG topology-enhanced graph retrieval
   embedding_model: "text-embedding-3-small"
   embedding_dim: 1536
   top_k: 5
@@ -17,6 +17,19 @@ retrieval:
     type: "faiss"
     index_path: "data/indices/help_center.faiss"
     metadata_path: "data/indices/help_center_meta.json"
+
+  # MiniRAG heterogeneous graph index (arXiv 2501.06713)
+  # Builds a bipartite graph of text chunks and named entities.
+  graph:
+    enabled: true
+    graph_path: "data/indices/help_center_graph.json"
+    entity_types:
+      - PROPER_NOUN
+      - VERSION
+      - TECH_TERM
+      - ERROR_CODE
+      - DOMAIN_TERM
+    topology_bonus_weight: 0.1  # bonus for chunks with more entity connections
 
   # NOTE: No hybrid search yet. Dense-only retrieval.
   # Experiment 7 will test BM25 + dense + cross-encoder re-ranking.
