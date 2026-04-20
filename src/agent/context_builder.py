@@ -6,6 +6,7 @@ conversation history, and (future) dynamic few-shot examples.
 
 History:
   - Experiment 3: Built initial context assembly for RAG
+  - Experiment 6: MiniRAG — switched to topology-enhanced graph retrieval
   - Experiment 10: Added conversation memory with summary compression
   - Experiment 12: TODO - Add retrieval-augmented dynamic few-shot examples
 """
@@ -29,11 +30,12 @@ def build_context(
     ticket: Ticket,
     retrieved_chunks: list[RetrievedChunk],
     conversation_history: Optional[list[dict]] = None,
+    use_graph_retrieval: bool = True,
 ) -> str:
     """Build the full context string for the response generation LLM.
 
     Sections:
-      1. Retrieved knowledge base articles (from dense retrieval)
+      1. Retrieved knowledge base articles (graph-topology-enhanced when available)
       2. Conversation history (compressed if long)
       3. Static few-shot examples by category
 
@@ -41,19 +43,42 @@ def build_context(
         ticket: The current ticket being processed.
         retrieved_chunks: Chunks from the knowledge base retriever.
         conversation_history: Prior turns in this conversation.
+        use_graph_retrieval: When True (default), attempt to enhance the
+            provided chunks using the MiniRAG heterogeneous graph retriever
+            (Experiment 6).  Falls back transparently if the graph is absent.
 
     Returns:
         Formatted context string to include in the LLM prompt.
     """
+    # ── Experiment 6 (MiniRAG): optionally re-retrieve via graph ─────────
+    if use_graph_retrieval:
+        try:
+            from src.retrieval.graph_retriever import retrieve_with_graph
+
+            graph_chunks = retrieve_with_graph(
+                ticket.message, top_k=len(retrieved_chunks) or 5
+            )
+            if graph_chunks:
+                retrieved_chunks = graph_chunks
+                logger.debug(
+                    "MiniRAG graph retrieval returned %d chunks for ticket %s",
+                    len(graph_chunks),
+                    ticket.ticket_id,
+                )
+        except Exception as exc:
+            logger.debug("Graph retrieval unavailable, using dense results: %s", exc)
+
     sections = []
 
     # ── Knowledge base context ────────────────────────────────────────
     if retrieved_chunks:
         kb_lines = ["## Relevant Knowledge Base Articles\n"]
         for i, chunk in enumerate(retrieved_chunks, 1):
+            method = chunk.metadata.get("retrieval_method", "dense")
             kb_lines.append(
                 f"### [{i}] {chunk.article_title} "
-                f"(category: {chunk.category}, relevance: {chunk.score:.2f})\n"
+                f"(category: {chunk.category}, relevance: {chunk.score:.2f}, "
+                f"method: {method})\n"
                 f"{chunk.text}\n"
             )
         sections.append("\n".join(kb_lines))

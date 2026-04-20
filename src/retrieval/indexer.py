@@ -4,6 +4,9 @@ Knowledge base indexer.
 Reads help center articles, chunks them, embeds them, and builds
 the FAISS index used by dense.py for retrieval.
 
+Experiment 6 (MiniRAG): also builds a semantic-aware heterogeneous graph
+of chunk nodes and named-entity nodes, enabling topology-enhanced retrieval.
+
 Usage:
     python -m scripts.index_knowledge_base --source data/help_center/
 """
@@ -138,3 +141,14 @@ class KnowledgeBaseIndexer:
             index.ntotal,
             output_dir,
         )
+
+        # ── Experiment 6 (MiniRAG): build heterogeneous graph index ──────
+        try:
+            from src.retrieval.graph_retriever import build_heterogeneous_graph
+
+            graph = build_heterogeneous_graph(metadata)
+            graph_path = str(out / "help_center_graph.json")
+            graph.save(graph_path)
+            logger.info("Heterogeneous graph written to %s", graph_path)
+        except Exception as exc:  # pragma: no cover
+            logger.warning("Graph index build failed (non-fatal): %s", exc)
