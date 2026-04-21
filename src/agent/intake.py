@@ -7,6 +7,8 @@ and routes to the appropriate response pipeline.
 History:
   - Experiment 4: Shipped fine-tuned intent classifier for routing
   - Experiment 14: Added sentiment detection for tone calibration
+  - Experiment (Remyx): Added deliberative question analysis for
+    better query understanding before retrieval
 """
 from __future__ import annotations
 
@@ -88,6 +90,40 @@ def detect_sentiment(ticket: Ticket) -> Sentiment:
         return Sentiment.POSITIVE
 
     return Sentiment.NEUTRAL
+
+
+def analyze_question(ticket: Ticket) -> dict:
+    """Analyze the customer's question using deliberative certainty calibration.
+
+    Produces a structured understanding of what the customer is asking,
+    including intent, key entities, and a certainty score. When certainty
+    is low, the analysis includes a reformulated query optimized for
+    knowledge base retrieval.
+
+    This feeds into the deliberative search pipeline so retrieval operates
+    on a well-understood query rather than the raw (possibly vague) message.
+
+    Returns:
+        dict with keys: intent, key_entities, certainty_score, reasoning,
+        reformulated_query (str or None), original_query.
+    """
+    from src.retrieval.deliberative_searcher import assess_query_certainty
+
+    analysis = assess_query_certainty(ticket.message)
+    logger.info(
+        "Question analysis for ticket %s: intent=%s certainty=%.2f",
+        ticket.ticket_id,
+        analysis.intent,
+        analysis.certainty_score,
+    )
+    return {
+        "intent": analysis.intent,
+        "key_entities": analysis.key_entities,
+        "certainty_score": analysis.certainty_score,
+        "reasoning": analysis.reasoning,
+        "reformulated_query": analysis.reformulated_query,
+        "original_query": analysis.original_query,
+    }
 
 
 def _classify_with_model(message: str) -> TicketCategory:
