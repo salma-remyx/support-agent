@@ -1,8 +1,8 @@
 # Retrieval pipeline configuration
-# Last updated: Experiment 3 (RAG over knowledge base)
+# Last updated: Experiment 51 (LightRAG graph-structured indexing)
 
 retrieval:
-  method: "dense"           # dense-only embedding search
+  method: "graph_hybrid"   # graph-vector hybrid (LightRAG dual-level)
   embedding_model: "text-embedding-3-small"
   embedding_dim: 1536
   top_k: 5
@@ -33,3 +33,24 @@ query_processing:
   preprocessing:
     lowercase: true
     strip_pii: true
+
+# LightRAG knowledge graph configuration (Experiment 51)
+# Reference: https://arxiv.org/abs/2410.05779
+graph:
+  enabled: true
+  graph_path: "data/indices/help_center_graph.json"
+
+  # Dual-level retrieval mode: "local", "global", or "hybrid"
+  retrieval_mode: "hybrid"
+
+  # Local retrieval: entity graph traversal depth
+  local_search_depth: 1     # hops from matched entity nodes
+
+  # Global retrieval: top-N high-frequency concept nodes
+  global_top_n: 5
+
+  # Graph-vector merge: max chunks contributed by graph traversal
+  graph_top_k: 5
+
+  # Entity extraction: minimum entity string length
+  min_entity_length: 3
