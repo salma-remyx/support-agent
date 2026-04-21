@@ -1,5 +1,5 @@
 # Retrieval pipeline configuration
-# Last updated: Experiment 3 (RAG over knowledge base)
+# Last updated: Experiment TESTING (training-induced bias analysis)
 
 retrieval:
   method: "dense"           # dense-only embedding search
@@ -25,6 +25,29 @@ retrieval:
     bm25_weight: 0.3
     dense_weight: 0.7
     reranker: null
+
+  # ── Experiment TESTING: Training-induced bias analysis ─────────────────
+  # Based on: "Training-Induced Bias Toward LLM-Generated Content in
+  # Dense Retrieval" (arXiv:2602.10833v1)
+  #
+  # Fine-tuning strategies to compare:
+  #   none        — pre-trained embeddings only (baseline)
+  #   supervised  — supervised fine-tuning on labeled query-document pairs
+  #   in_domain   — in-domain fine-tuning on support corpora
+  #   ms_marco    — fine-tuning on MS MARCO passage retrieval dataset
+  #                 (paper identifies this as a primary driver of LLM-content bias)
+  fine_tuning:
+    strategy: "none"        # Change to test different strategies
+
+  # Separate human/LLM-generated corpus indices for bias measurement.
+  # Set mixed_mode: true and provide both index paths to enable
+  # BiasAwareDenseRetriever. Run scripts/build_bias_corpus.py to populate.
+  corpus:
+    mixed_mode: false
+    human_index_path: "data/indices/human_corpus.faiss"
+    human_metadata_path: "data/indices/human_corpus_meta.json"
+    llm_index_path: "data/indices/llm_corpus.faiss"
+    llm_metadata_path: "data/indices/llm_corpus_meta.json"
 
 query_processing:
   expansion:
