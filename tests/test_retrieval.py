@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import pytest
-from src.retrieval.query_processor import preprocess_query, expand_query
+from src.retrieval.query_processor import preprocess_query, expand_query, is_table_query
 from src.retrieval.dense import RetrievedChunk
 
 
@@ -54,3 +54,55 @@ class TestRetrievedChunk:
         assert chunk.score == 0.91
         assert chunk.category == "account"
         assert chunk.metadata == {}
+
+    def test_is_table_chunk_defaults_false(self):
+        chunk = RetrievedChunk(
+            chunk_id="art1_chunk_0",
+            text="Some text.",
+            score=0.80,
+            article_id="art1",
+            article_title="Guide",
+            category="general",
+        )
+        assert chunk.is_table_chunk is False
+
+    def test_is_table_chunk_can_be_set(self):
+        chunk = RetrievedChunk(
+            chunk_id="art1_table_0",
+            text="Row 1: Plan = Basic, Price = $9/mo.",
+            score=0.85,
+            article_id="art1",
+            article_title="Pricing Guide",
+            category="billing",
+            is_table_chunk=True,
+        )
+        assert chunk.is_table_chunk is True
+
+
+# ── TabRAG: Table-query detection (Experiment 80c711ea) ───────────────────
+
+
+class TestIsTableQuery:
+    def test_comparison_query(self):
+        assert is_table_query("compare the basic and pro plans") is True
+
+    def test_pricing_query(self):
+        assert is_table_query("what is the pricing for each tier") is True
+
+    def test_plan_query(self):
+        assert is_table_query("which plan includes unlimited users") is True
+
+    def test_limit_query(self):
+        assert is_table_query("what are the storage limits per plan") is True
+
+    def test_spec_query(self):
+        assert is_table_query("show me the bandwidth spec for enterprise") is True
+
+    def test_plain_query_not_table(self):
+        assert is_table_query("how do i reset my password") is False
+
+    def test_account_query_not_table(self):
+        assert is_table_query("i cannot log into my account") is False
+
+    def test_general_complaint_not_table(self):
+        assert is_table_query("the app keeps crashing") is False
