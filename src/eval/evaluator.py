@@ -5,6 +5,9 @@ Runs the agent against a labeled test suite and measures resolution rate,
 factual accuracy, and policy compliance.
 
 Built in Experiment 1. Extended in Experiment 11 with LLM-as-judge.
+Extended in Experiment 2310.12150 with sentence-level attribution metrics
+(see "Understanding Retrieval Augmentation for Long-Form Question Answering",
+arXiv:2310.12150).
 
 Usage:
     python -m scripts.run_eval --suite baseline-200 --output results/
@@ -13,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -45,6 +49,10 @@ class EvalResult:
     factual_accuracy: Optional[float] = None   # 0-1 score
     policy_compliance: Optional[bool] = None
     judge_scores: Optional[dict] = None          # From LLM-as-judge (Exp 11)
+    # Attribution metrics (Experiment 2310.12150)
+    attribution_score: Optional[float] = None    # Fraction of attributed sentences
+    attributed_sentence_count: Optional[int] = None
+    total_sentence_count: Optional[int] = None
 
 
 @dataclass
@@ -57,6 +65,9 @@ class EvalSummary:
     resolution_rate: float
     avg_latency_ms: float
     by_category: dict = field(default_factory=dict)
+    # Attribution metrics (Experiment 2310.12150)
+    avg_attribution_score: Optional[float] = None
+    attribution_coverage: Optional[float] = None  # Fraction of cases with attribution data
 
 
 def load_eval_suite(suite_path: str) -> list[EvalCase]:
@@ -117,6 +128,12 @@ def run_eval(
             resolved=resolved,
             response_text=agent_response.response_text,
             latency_ms=agent_response.latency_ms,
+            # Attribution metrics from the response pipeline (Experiment 2310.12150)
+            attribution_score=agent_response.attribution_rate,
+            attributed_sentence_count=sum(
+                1 for sa in agent_response.sentence_attributions if sa.is_attributed
+            ),
+            total_sentence_count=len(agent_response.sentence_attributions),
         )
 
         # Optional LLM-as-judge scoring (Experiment 11)
@@ -151,6 +168,15 @@ def summarize(suite_name: str, results: list[EvalResult]) -> EvalSummary:
             else 0.0
         )
 
+    # Attribution aggregate metrics (Experiment 2310.12150)
+    cases_with_attribution = [r for r in results if r.attribution_score is not None]
+    avg_attribution = (
+        sum(r.attribution_score for r in cases_with_attribution) / len(cases_with_attribution)
+        if cases_with_attribution
+        else None
+    )
+    attribution_coverage = len(cases_with_attribution) / len(results) if results else None
+
     return EvalSummary(
         suite_name=suite_name,
         total_cases=len(results),
@@ -158,7 +184,86 @@ def summarize(suite_name: str, results: list[EvalResult]) -> EvalSummary:
         resolution_rate=resolved / len(results) if results else 0.0,
         avg_latency_ms=sum(r.latency_ms for r in results) / len(results) if results else 0.0,
         by_category=by_category,
+        avg_attribution_score=avg_attribution,
+        attribution_coverage=attribution_coverage,
     )
+
+
+# ── Attribution evaluation (Experiment 2310.12150) ────────────────────────
+
+_SENTENCE_SPLITTER = re.compile(r"(?<=[.!?])\s+")
+
+
+def _tokenize_for_attribution(text: str) -> set[str]:
+    """Lowercase word tokens with punctuation stripped."""
+    return set(re.sub(r"[^\w\s]", "", text.lower()).split())
+
+
+def compute_attribution_score(
+    response_text: str,
+    context_texts: list[str],
+    threshold: float = 0.15,
+) -> dict:
+    """Calculate sentence-level attribution metrics for a generated response.
+
+    For each sentence in ``response_text``, determine whether it is
+    supported by at least one passage in ``context_texts`` using token-overlap
+    similarity (Overlap Coefficient).  This provides a lightweight proxy for
+    the NLI-based SALAD attribution evaluation from arXiv:2310.12150.
+
+    Args:
+        response_text: The generated long-form answer.
+        context_texts: Retrieved passages used during generation.
+        threshold: Minimum overlap coefficient to consider a sentence attributed.
+
+    Returns:
+        dict with keys:
+          - ``attribution_score``: fraction of sentences with at least one
+            supporting context passage (0–1).
+          - ``total_sentences``: number of sentences in the response.
+          - ``attributed_sentences``: count of attributed sentences.
+          - ``sentence_details``: per-sentence breakdown list.
+    """
+    sentences = [s.strip() for s in _SENTENCE_SPLITTER.split(response_text) if s.strip()]
+    context_token_sets = [_tokenize_for_attribution(c) for c in context_texts]
+
+    sentence_details = []
+    attributed_count = 0
+
+    for idx, sentence in enumerate(sentences):
+        sent_tokens = _tokenize_for_attribution(sentence)
+        best_overlap = 0.0
+        best_ctx_idx = -1
+
+        for ctx_idx, ctx_tokens in enumerate(context_token_sets):
+            if not sent_tokens or not ctx_tokens:
+                continue
+            overlap = len(sent_tokens & ctx_tokens) / min(len(sent_tokens), len(ctx_tokens))
+            if overlap > best_overlap:
+                best_overlap = overlap
+                best_ctx_idx = ctx_idx
+
+        is_attributed = best_overlap >= threshold
+        if is_attributed:
+            attributed_count += 1
+
+        sentence_details.append(
+            {
+                "index": idx,
+                "text": sentence,
+                "best_overlap": round(best_overlap, 4),
+                "best_context_index": best_ctx_idx,
+                "is_attributed": is_attributed,
+            }
+        )
+
+    total = len(sentences)
+    return {
+        "attribution_score": attributed_count / total if total > 0 else 0.0,
+        "total_sentences": total,
+        "attributed_sentences": attributed_count,
+        "sentence_details": sentence_details,
+    }
 
 
 def _check_resolution(response: str, expected: str, should_resolve: bool) -> bool:
